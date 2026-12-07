@@ -5,34 +5,55 @@ namespace app\controllers;
 
 use Yii;
 use yii\web\Controller;
-use app\services\SubscriptionService;
-use app\repositories\AuthorRepository;
-use app\repositories\BookRepository;
-use yii\filters\AccessControl;
+use yii\web\Response;
+use app\models\SubscribeForm;
 use app\models\LoginForm;
+use app\services\SubscriptionService;
+use app\interfaces\AuthorRepositoryInterface;
+use app\interfaces\SubscriptionRepositoryInterface;
+use yii\filters\AccessControl;
+use yii\filters\VerbFilter;
 
 /**
- * Основной контроллер сайта (главная, логин, подписка, отчёт)
+ * Основной контроллер сайта: главная, вход/выход, подписка, отчёт, подписки.
+ *
+ * Зависимости — только интерфейсы и сервис; сырой POST подписки разбирает
+ * Form-модель, а не контроллер.
  */
 class SiteController extends Controller
 {
     private SubscriptionService $subscriptionService;
-    private AuthorRepository $authorRepo;
+    private AuthorRepositoryInterface $authorRepo;
+    private SubscriptionRepositoryInterface $subRepo;
 
+    /**
+     * Внедрение зависимостей через конструктор.
+     *
+     * @param string $id ID контроллера
+     * @param \yii\base\Module $module модуль
+     * @param SubscriptionService $subscriptionService сервис подписок
+     * @param AuthorRepositoryInterface $authorRepo репозиторий авторов
+     * @param SubscriptionRepositoryInterface $subRepo репозиторий подписок
+     * @param array $config конфигурация
+     */
     public function __construct(
         $id,
         $module,
         SubscriptionService $subscriptionService,
-        AuthorRepository $authorRepo,
+        AuthorRepositoryInterface $authorRepo,
+        SubscriptionRepositoryInterface $subRepo,
         $config = []
     ) {
         $this->subscriptionService = $subscriptionService;
         $this->authorRepo = $authorRepo;
+        $this->subRepo = $subRepo;
         parent::__construct($id, $module, $config);
     }
 
     /**
-     * {@inheritdoc}
+     * Поведения: доступ и ограничение HTTP-глаголов (logout только POST).
+     *
+     * @return array<string, mixed> конфигурация поведений
      */
     public function behaviors(): array
     {
@@ -40,34 +61,31 @@ class SiteController extends Controller
             'access' => [
                 'class' => AccessControl::class,
                 'rules' => [
-                    [
-                        'actions' => ['login', 'error', 'subscribe', 'top-authors'],
-                        'allow' => true,
-                    ],
-                    [
-                        'actions' => ['logout', 'index', 'subscriptions'],
-                        'allow' => true,
-                        'roles' => ['@'],
-                    ],
+                    ['actions' => ['login', 'error', 'subscribe', 'top-authors', 'index'], 'allow' => true],
+                    ['actions' => ['logout', 'subscriptions'], 'allow' => true, 'roles' => ['@']],
                 ],
+            ],
+            'verbs' => [
+                'class' => VerbFilter::class,
+                'actions' => ['logout' => ['post']],
             ],
         ];
     }
 
     /**
-     * Главная страница (перенаправляет на список книг)
+     * Главная страница: перенаправляет на список книг (доступна и гостю).
      *
-     * @return \yii\web\Response
+     * @return Response редирект
      */
-    public function actionIndex(): \yii\web\Response
+    public function actionIndex(): Response
     {
         return $this->redirect(['book/index']);
     }
 
     /**
-     * Вход в систему
+     * Вход в систему.
      *
-     * @return string|\yii\web\Response
+     * @return string|Response страница входа или редирект после успеха
      */
     public function actionLogin()
     {
@@ -85,78 +103,90 @@ class SiteController extends Controller
     }
 
     /**
-     * Выход из системы
+     * Выход из системы (только POST).
      *
-     * @return \yii\web\Response
+     * @return Response редирект на главную
      */
-    public function actionLogout(): \yii\web\Response
+    public function actionLogout(): Response
     {
         Yii::$app->user->logout();
         return $this->goHome();
     }
 
     /**
-     * Страница подписки на уведомления
+     * Подписка на уведомления о новых книгах автора.
      *
-     * @return string|\yii\web\Response
+     * @return string|Response страница формы или refresh после POST
      */
     public function actionSubscribe()
     {
-        $authors = $this->authorRepo->findAll();
-        if (Yii::$app->request->isPost) {
-            $authorId = (int)Yii::$app->request->post('author_id');
-            $phone = Yii::$app->request->post('phone');
-            if ($this->subscriptionService->subscribe($authorId, $phone)) {
+        $form = new SubscribeForm();
+
+        if ($form->load(Yii::$app->request->post())) {
+            if ($form->validate() && $this->subscriptionService->subscribe((int)$form->author_id, (string)$form->phone)) {
                 Yii::$app->session->setFlash('success', 'Вы успешно подписались.');
+            } elseif ($form->hasErrors()) {
+                Yii::$app->session->setFlash('error', implode(' ', $form->getFirstErrors()));
             } else {
-                Yii::$app->session->setFlash('error', 'Ошибка подписки.');
+                Yii::$app->session->setFlash('error', 'Не удалось сохранить подписку.');
             }
             return $this->refresh();
         }
-        return $this->render('subscribe', ['authors' => $authors]);
+
+        return $this->render('subscribe', [
+            'form' => $form,
+            'authors' => $this->authorRepo->findAll(),
+        ]);
     }
 
     /**
-     * Отчёт ТОП-10 авторов за указанный год
+     * Отчёт ТОП-10 авторов за указанный год.
      *
-     * @param int|null $year
-     * @return string
+     * @param ?int $year год (null — предыдущий год)
+     * @return string отрендеренная страница
      */
     public function actionTopAuthors(?int $year = null): string
     {
-        $year = $year ?? (date('Y') - 1);
-        $top = $this->authorRepo->getTopAuthorsByYear($year, 10);
-        return $this->render('top-authors', ['top' => $top, 'year' => $year]);
+        $year = $year ?? ((int)date('Y') - 1);
+        return $this->render('top-authors', [
+            'top' => $this->authorRepo->getTopAuthorsByYear($year, 10),
+            'year' => $year,
+        ]);
     }
 
     /**
-     * Обработчик ошибок
+     * Обработчик ошибок.
      *
-     * @return string
+     * ErrorHandler запускает errorAction без параметров, поэтому имя и сообщение
+     * передаём во вьюху сами — иначе $name/$message остались бы неопределёнными.
+     *
+     * @return string отрендеренная страница ошибки
      */
     public function actionError(): string
     {
         $exception = Yii::$app->errorHandler->exception;
         if ($exception !== null) {
-            return $this->render('error', ['exception' => $exception]);
+            $name = ($exception instanceof \yii\base\Exception || $exception instanceof \yii\base\ErrorException)
+                ? $exception->getName()
+                : 'Exception';
+            return $this->render('error', [
+                'exception' => $exception,
+                'name' => $name,
+                'message' => $exception->getMessage(),
+            ]);
         }
         return '';
     }
 
     /**
-     * Просмотр всех подписок (доступно только авторизованным)
+     * Просмотр всех подписок (только для авторизованных).
      *
-     * @return string
+     * @return string отрендеренная страница
      */
     public function actionSubscriptions(): string
     {
-        $subscriptions = \app\models\Subscription::find()
-            ->with('author')
-            ->orderBy(['created_at' => SORT_DESC])
-            ->all();
-
         return $this->render('subscriptions', [
-            'subscriptions' => $subscriptions,
+            'subscriptions' => $this->subRepo->findAllWithAuthors(),
         ]);
     }
 }

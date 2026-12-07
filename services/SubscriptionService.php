@@ -8,13 +8,23 @@ use app\interfaces\AuthorRepositoryInterface;
 use app\models\Subscription;
 
 /**
- * Сервис для управления подписками
+ * Сервис управления подписками на новые книги автора.
+ *
+ * Stateless. Ранний exists() даёт идемпотентный UX (повторная подписка — успех),
+ * а от гонок параллельных запросов защищает уникальный индекс (author_id, phone)
+ * и составное unique-правило модели.
  */
 class SubscriptionService
 {
     private SubscriptionRepositoryInterface $subRepo;
     private AuthorRepositoryInterface $authorRepo;
 
+    /**
+     * Внедрение зависимостей через конструктор.
+     *
+     * @param SubscriptionRepositoryInterface $subRepo репозиторий подписок
+     * @param AuthorRepositoryInterface $authorRepo репозиторий авторов
+     */
     public function __construct(
         SubscriptionRepositoryInterface $subRepo,
         AuthorRepositoryInterface $authorRepo
@@ -24,19 +34,19 @@ class SubscriptionService
     }
 
     /**
-     * Подписывает пользователя на уведомления о новых книгах автора
+     * Подписывает номер на уведомления о новых книгах автора.
      *
-     * @param int $authorId
-     * @param string $phone
-     * @return bool
+     * @param int $authorId ID автора
+     * @param string $phone номер телефона подписчика
+     * @return bool true — подписка оформлена (или уже существовала); false — автор не найден или ошибка валидации
      */
     public function subscribe(int $authorId, string $phone): bool
     {
-        if (!$this->authorRepo->findById($authorId)) {
+        if ($this->authorRepo->findById($authorId) === null) {
             return false;
         }
         if ($this->subRepo->exists($authorId, $phone)) {
-            return true; // уже подписан
+            return true;
         }
 
         $subscription = new Subscription();

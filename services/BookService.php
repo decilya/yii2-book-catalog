@@ -11,7 +11,10 @@ use Yii;
 use yii\web\UploadedFile;
 
 /**
- * Сервис управления книгами
+ * Сервис управления книгами: запись, обложки, уведомление подписчиков.
+ *
+ * Stateless: всё состояние живёт в переданных моделях. Прокладочные
+ * getAll/getOne удалены — чтение идёт напрямую через репозиторий.
  */
 class BookService
 {
@@ -20,6 +23,14 @@ class BookService
     private SubscriptionRepositoryInterface $subRepo;
     private SmsService $smsService;
 
+    /**
+     * Внедрение зависимостей через конструктор (без property promotion).
+     *
+     * @param BookRepositoryInterface $bookRepo репозиторий книг
+     * @param AuthorRepositoryInterface $authorRepo репозиторий авторов
+     * @param SubscriptionRepositoryInterface $subRepo репозиторий подписок
+     * @param SmsService $smsService сервис отправки SMS
+     */
     public function __construct(
         BookRepositoryInterface $bookRepo,
         AuthorRepositoryInterface $authorRepo,
@@ -32,142 +43,132 @@ class BookService
         $this->smsService = $smsService;
     }
 
-    public function getAll(): array
-    {
-        return $this->bookRepo->findAll();
-    }
-
-    public function getOne(int $id): ?Book
-    {
-        return $this->bookRepo->findById($id);
-    }
-
     /**
-     * Создаёт новую книгу
+     * Создаёт книгу вместе со связями и обложкой.
      *
-     * @param Book $book
-     * @param array $authorIds
-     * @param UploadedFile|null $photo
-     * @return bool
+     * Порядок операций подобран так, чтобы не оставлять сирот:
+     * файл пишется до записи в БД, а при неудачном сохранении — компенсируется
+     * удалением. Список авторов берётся из провалидированного $book->author_ids.
+     *
+     * @param Book $book провалидированная модель книги
+     * @param ?UploadedFile $photo загруженная обложка, если была
+     * @return bool true — книга сохранена; false — ошибка валидации при сохранении
      */
-    public function createBook(Book $book, array $authorIds, ?UploadedFile $photo = null): bool
+    public function createBook(Book $book, ?UploadedFile $photo = null): bool
     {
-        $authorIds = array_map('intval', $authorIds);
+        if ($photo !== null && !$photo->getHasError()) {
+            $book->photo = $this->uploadPhoto($photo);
+        }
 
-        // 1. Сначала сохраняем книгу и связи в БД
-        if (!$this->bookRepo->saveWithAuthors($book, $authorIds)) {
+        if (!$this->bookRepo->saveWithAuthors($book)) {
+            // Компенсация: запись в БД не прошла — убираем уже записанный файл.
+            if ($book->photo !== null) {
+                $this->deletePhoto($book->photo);
+                $book->photo = null;
+            }
             return false;
         }
 
-        // 2. Если фото передано, загружаем его и обновляем поле только после успешной загрузки
-        if ($photo && !$photo->getHasError()) {
-            try {
-                $book->photo = $this->uploadPhoto($photo);
-                $book->updateAttributes(['photo']); // обновляем только поле photo
-            } catch (\Exception $e) {
-                Yii::error('Ошибка загрузки фото: ' . $e->getMessage(), 'book');
-                // Книга уже сохранена, но фото не загружено — возвращаем false, чтобы сигнализировать о проблеме
-                // Можно также удалить только что созданную книгу, но для тестового задания достаточно вернуть false
-                return false;
-            }
-        }
-
-        $this->notifySubscribers($authorIds, $book->title);
+        $this->notifySubscribers($book->author_ids, $book->title);
         return true;
     }
 
     /**
-     * Обновляет книгу
+     * Обновляет книгу и связи; старая обложка удаляется только после коммита.
      *
-     * @param Book $book
-     * @param array $authorIds
-     * @param UploadedFile|null $photo
-     * @return bool
+     * @param Book $book провалидированная модель книги
+     * @param ?UploadedFile $photo новая обложка, если была загружена
+     * @return bool true — книга обновлена; false — ошибка валидации при сохранении
      */
-    public function updateBook(Book $book, array $authorIds, ?UploadedFile $photo = null): bool
+    public function updateBook(Book $book, ?UploadedFile $photo = null): bool
     {
-        $authorIds = array_map('intval', $authorIds);
+        $oldPhoto = $book->getOldAttribute('photo');
 
-        // 1. Сначала обновляем данные книги и связи в БД
-        if (!$this->bookRepo->saveWithAuthors($book, $authorIds)) {
+        if ($photo !== null && !$photo->getHasError()) {
+            $book->photo = $this->uploadPhoto($photo);
+        }
+
+        if (!$this->bookRepo->saveWithAuthors($book)) {
+            // Откатываем файл к старому состоянию, если новый уже успел записаться.
+            if ($book->photo !== $oldPhoto) {
+                $this->deletePhoto((string)$book->photo);
+                $book->photo = $oldPhoto;
+            }
             return false;
         }
 
-        // 2. Если передано новое фото, удаляем старое и загружаем новое только после успешного обновления БД
-        if ($photo && !$photo->getHasError()) {
-            try {
-                // Сохраняем старый путь для удаления в случае успешной загрузки нового
-                $oldPhoto = $book->photo;
-                $book->photo = $this->uploadPhoto($photo);
-                $book->updateAttributes(['photo']);
-
-                // Теперь можно безопасно удалить старое фото
-                if ($oldPhoto) {
-                    $this->deletePhoto($oldPhoto);
-                }
-            } catch (\Exception $e) {
-                Yii::error('Ошибка загрузки фото при обновлении: ' . $e->getMessage(), 'book');
-                return false;
-            }
+        if ($oldPhoto !== null && $oldPhoto !== $book->photo) {
+            $this->deletePhoto($oldPhoto);
         }
 
         return true;
     }
 
     /**
-     * Удаляет книгу
+     * Удаляет книгу; файл обложки стирается только после успешного удаления записи.
      *
-     * @param int $id
-     * @return bool
+     * @param int $id ID книги
+     * @return bool true — книга удалена; false — книга не найдена или не удалена
      */
     public function deleteBook(int $id): bool
     {
         $book = $this->bookRepo->findById($id);
-        if ($book && $book->photo) {
+        if ($book === null) {
+            return false;
+        }
+        if (!$this->bookRepo->delete($id)) {
+            return false;
+        }
+        if ($book->photo !== null) {
             $this->deletePhoto($book->photo);
         }
-        return $this->bookRepo->delete($id);
+        return true;
     }
 
     /**
-     * Загружает фото на сервер с проверкой MIME-типа и размера
+     * Сохраняет обложку, проверяя РЕАЛЬНЫЙ MIME-тип содержимого, а не клиентский заголовок.
      *
-     * @param UploadedFile $file
-     * @return string Относительный URL к файлу
-     * @throws \Exception
+     * $file->type и $file->extension приходят из $_FILES и подделываются одним
+     * заголовком, поэтому опираемся на finfo по содержимому временного файла,
+     * а расширение выбираем из белого списка по обнаруженному MIME.
+     *
+     * @param UploadedFile $file загруженный файл
+     * @return string относительный URL сохранённого файла
+     * @throws \RuntimeException если файл не является допустимым изображением или не сохранён
      */
     private function uploadPhoto(UploadedFile $file): string
     {
+        $extensionByMime = [
+            'image/jpeg' => 'jpg',
+            'image/png' => 'png',
+            'image/gif' => 'gif',
+        ];
+
+        $detectedMime = (new \finfo(FILEINFO_MIME_TYPE))->file($file->tempName);
+        if (!isset($extensionByMime[$detectedMime])) {
+            throw new \RuntimeException('Недопустимый тип файла. Разрешены только JPG, PNG, GIF.');
+        }
+        if ($file->size > 5242880) {
+            throw new \RuntimeException('Файл слишком большой. Максимальный размер: 5 МБ.');
+        }
+
         $dir = Yii::getAlias('@webroot/uploads/books');
-        if (!is_dir($dir)) {
-            mkdir($dir, 0775, true);
+        if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
+            throw new \RuntimeException('Не удалось создать каталог обложек.');
         }
 
-        // Проверка MIME-типа
-        $allowedMime = ['image/jpeg', 'image/png', 'image/gif'];
-        if (!in_array($file->type, $allowedMime, true)) {
-            throw new \Exception('Недопустимый тип файла. Разрешены только JPG, PNG, GIF.');
-        }
-
-        // Проверка размера (максимум 5 МБ)
-        $maxSize = 5 * 1024 * 1024;
-        if ($file->size > $maxSize) {
-            throw new \Exception('Файл слишком большой. Максимальный размер: 5 МБ.');
-        }
-
-        $filename = uniqid() . '.' . $file->extension;
+        $filename = Yii::$app->security->generateRandomString(16) . '.' . $extensionByMime[$detectedMime];
         if (!$file->saveAs($dir . '/' . $filename)) {
-            throw new \Exception('Не удалось сохранить файл на сервере.');
+            throw new \RuntimeException('Не удалось сохранить файл на сервере.');
         }
 
         return '/uploads/books/' . $filename;
     }
 
     /**
-     * Удаляет файл фото с диска
+     * Удаляет файл обложки с диска.
      *
-     * @param string $path
-     * @return void
+     * @param string $path относительный URL файла
      */
     private function deletePhoto(string $path): void
     {
@@ -178,22 +179,23 @@ class BookService
     }
 
     /**
-     * Уведомляет подписчиков авторов
+     * Уведомляет подписчиков каждого автора книги.
      *
-     * @param array $authorIds
-     * @param string $bookTitle
-     * @return void
+     * Ошибка шлюза логируется и не отменяет сохранение книги: внешний сервис
+     * не должен ронять основную бизнес-операцию.
+     *
+     * @param int[] $authorIds ID авторов книги
+     * @param string $bookTitle название книги для текста SMS
      */
     private function notifySubscribers(array $authorIds, string $bookTitle): void
     {
         foreach ($authorIds as $authorId) {
             $author = $this->authorRepo->findById((int)$authorId);
-            if (!$author) {
+            if ($author === null) {
                 continue;
             }
-            $phones = $this->subRepo->getPhonesByAuthorId((int)$authorId);
             $message = "Новая книга '{$bookTitle}' от автора {$author->full_name} добавлена в каталог!";
-            foreach ($phones as $phone) {
+            foreach ($this->subRepo->getPhonesByAuthorId((int)$authorId) as $phone) {
                 try {
                     $this->smsService->send($phone, $message);
                 } catch (\Exception $e) {

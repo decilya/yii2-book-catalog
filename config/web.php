@@ -3,27 +3,23 @@
 $params = require __DIR__ . '/params.php';
 $db = require __DIR__ . '/db.php';
 
+// Ключ валидации cookie не храним в репозитории: берём из окружения,
+// без него приложение не стартует (fail-fast вместо тихого дефолта).
+$cookieValidationKey = getenv('COOKIE_VALIDATION_KEY');
+if ($cookieValidationKey === false || $cookieValidationKey === '') {
+    throw new RuntimeException('Переменная окружения COOKIE_VALIDATION_KEY не задана');
+}
+
 $config = [
     'id' => 'basic',
     'basePath' => dirname(__DIR__),
     'bootstrap' => ['log'],
     'language' => 'ru-RU',
     'container' => [
-        'singletons' => [
-            \yii\mail\MailerInterface::class => [
-                'class' => \yii\symfonymailer\Mailer::class,
-                'useFileTransport' => true,
-                'viewPath' => '@app/mail',
-            ],
-        ],
         'definitions' => [
             \app\interfaces\BookRepositoryInterface::class => \app\repositories\BookRepository::class,
             \app\interfaces\AuthorRepositoryInterface::class => \app\repositories\AuthorRepository::class,
             \app\interfaces\SubscriptionRepositoryInterface::class => \app\repositories\SubscriptionRepository::class,
-            \app\services\SmsService::class => \app\services\SmsService::class,
-            \app\services\BookService::class => \app\services\BookService::class,
-            \app\services\AuthorService::class => \app\services\AuthorService::class,
-            \app\services\SubscriptionService::class => \app\services\SubscriptionService::class,
         ],
     ],
     'aliases' => [
@@ -32,7 +28,7 @@ $config = [
     ],
     'components' => [
         'request' => [
-            'cookieValidationKey' => 'SDfKY6Rmolu4P7tOGz2sRgSU-Jvb2whM',
+            'cookieValidationKey' => $cookieValidationKey,
         ],
         'cache' => [
             'class' => \yii\caching\FileCache::class,
@@ -44,7 +40,6 @@ $config = [
         'errorHandler' => [
             'errorAction' => 'site/error',
         ],
-        'mailer' => \yii\mail\MailerInterface::class,
         'log' => [
             'traceLevel' => YII_DEBUG ? 3 : 0,
             'targets' => [
@@ -52,7 +47,8 @@ $config = [
                     'class' => 'yii\log\FileTarget',
                     'levels' => ['error', 'warning', 'info'],
                     'categories' => ['book', 'sms', 'yii\httpclient\*'],
-                    'logVars' => ['_GET', '_POST'],
+                    // _POST намеренно не логируем: туда попадают пароли формы входа.
+                    'logVars' => ['_GET'],
                 ],
             ],
         ],

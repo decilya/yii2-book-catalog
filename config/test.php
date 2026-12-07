@@ -1,48 +1,30 @@
 <?php
 
+// Конфигурация консольного приложения для PHPUnit-тестов.
+// БД берётся из config/db.php (env-driven): в CI это сервисный контейнер,
+// локально — отдельная тестовая база, чтобы не затирать рабочие данные.
 $params = require __DIR__ . '/params.php';
-$db = require __DIR__ . '/test_db.php';
+$db = require __DIR__ . '/db.php';
 
-/**
- * Application configuration shared by all test types
- */
 return [
     'id' => 'basic-tests',
     'basePath' => dirname(__DIR__),
-    'bootstrap' => [
-        \app\tests\Support\MailerBootstrap::class,
-    ],
+    'bootstrap' => ['log'],
     'aliases' => [
         '@bower' => '@vendor/bower-asset',
-        '@npm'   => '@vendor/npm-asset',
+        '@npm' => '@vendor/npm-asset',
+        '@webroot' => dirname(__DIR__) . '/web',
     ],
-    'language' => 'en-US',
     'components' => [
         'db' => $db,
-        'mailer' => [
-            'class' => \yii\symfonymailer\Mailer::class,
-            'messageClass' => \yii\symfonymailer\Message::class,
-            'useFileTransport' => true,
-            'viewPath' => '@app/mail',
-        ],
-        'assetManager' => [
-            'basePath' => __DIR__ . '/../web/assets',
-        ],
-        'urlManager' => [
-            'showScriptName' => true,
-        ],
-        'user' => [
-            'identityClass' => \app\models\User::class,
-        ],
-        'request' => [
-            'cookieValidationKey' => 'test',
-            'enableCsrfValidation' => false,
-            // but if you absolutely need it set cookie domain to localhost
-            /*
-            'csrfCookie' => [
-                'domain' => 'localhost',
+        'log' => [
+            'targets' => [
+                [
+                    'class' => \yii\log\FileTarget::class,
+                    'levels' => ['error'],
+                    'logFile' => '@runtime/logs/test.log',
+                ],
             ],
-            */
         ],
     ],
     'params' => $params,

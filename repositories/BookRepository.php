@@ -5,16 +5,22 @@ namespace app\repositories;
 
 use app\interfaces\BookRepositoryInterface;
 use app\models\Book;
+use app\models\BookAuthor;
 use Yii;
-use yii\db\Exception;
 
 /**
- * Реализация репозитория книг через ActiveRecord
+ * Репозиторий книг на ActiveRecord.
+ *
+ * Связи пишутся AR-моделью BookAuthor, сырых createCommand/batchInsert нет.
+ * Транзакция ведётся вручную; при ошибке БД откатываем и пробрасываем исключение
+ * дальше (до ErrorHandler), а не глушим его в bool.
  */
 class BookRepository implements BookRepositoryInterface
 {
     /**
-     * @inheritDoc
+     * Возвращает все книги с жадной загрузкой авторов, свежие сверху.
+     *
+     * @return Book[] список книг
      */
     public function findAll(): array
     {
@@ -22,7 +28,10 @@ class BookRepository implements BookRepositoryInterface
     }
 
     /**
-     * @inheritDoc
+     * Находит книгу по ID.
+     *
+     * @param int $id ID книги
+     * @return ?Book книга или null, если не найдена
      */
     public function findById(int $id): ?Book
     {
@@ -30,47 +39,50 @@ class BookRepository implements BookRepositoryInterface
     }
 
     /**
-     * @inheritDoc
+     * Сохраняет книгу и переставляет связи с авторами из $book->author_ids.
+     *
+     * Ошибка валидации модели — это false (ошибки остаются в $book для формы).
+     * Ошибка БД — откат транзакции и проброс исключения.
+     *
+     * @param Book $book модель книги с заполненным author_ids
+     * @return bool true — сохранено; false — ошибка валидации
+     * @throws \Throwable при ошибке БД (после отката транзакции)
      */
-    public function saveWithAuthors(Book $book, array $authorIds): bool
+    public function saveWithAuthors(Book $book): bool
     {
-        $transaction = Yii::$app->db->beginTransaction();
+        $tx = Yii::$app->db->beginTransaction();
         try {
-            Yii::info('Попытка сохранить книгу', 'book');
             if (!$book->save()) {
-                Yii::error('Ошибка сохранения книги: ' . json_encode($book->getErrors(), JSON_UNESCAPED_UNICODE), 'book');
-                throw new \Exception('Ошибка сохранения книги');
-            }
-            Yii::info('Книга сохранена, id=' . $book->id, 'book');
-
-            // Удаляем старые связи
-            Yii::$app->db->createCommand()
-                ->delete('{{%book_author}}', ['book_id' => $book->id])
-                ->execute();
-            Yii::info('Старые связи удалены', 'book');
-
-            // Добавляем новые связи
-            if (!empty($authorIds)) {
-                $rows = array_map(fn($id) => [$book->id, (int)$id], $authorIds);
-                Yii::$app->db->createCommand()
-                    ->batchInsert('{{%book_author}}', ['book_id', 'author_id'], $rows)
-                    ->execute();
-                Yii::info('Новые связи добавлены: ' . json_encode($rows), 'book');
+                $tx->rollBack();
+                return false;
             }
 
-            $transaction->commit();
-            Yii::info('Транзакция закоммичена', 'book');
+            // Дедуплицируем ID: повторные чекбоксы не должны ломать составной PK.
+            $authorIds = array_values(array_unique(array_map('intval', $book->author_ids)));
+
+            BookAuthor::deleteAll(['book_id' => $book->id]);
+            foreach ($authorIds as $authorId) {
+                $link = new BookAuthor();
+                $link->book_id = (int)$book->id;
+                $link->author_id = $authorId;
+                if (!$link->save()) {
+                    throw new \RuntimeException('Не удалось сохранить связь книги и автора: ' . json_encode($link->getErrors(), JSON_UNESCAPED_UNICODE));
+                }
+            }
+
+            $tx->commit();
             return true;
-        } catch (\Exception $e) {
-            $transaction->rollBack();
-            Yii::error('Ошибка в BookRepository::saveWithAuthors: ' . $e->getMessage(), 'book');
-            Yii::error($e->getTraceAsString(), 'book');
-            return false;
+        } catch (\Throwable $e) {
+            $tx->rollBack();
+            throw $e;
         }
     }
 
     /**
-     * @inheritDoc
+     * Удаляет книгу по ID (связи удаляются каскадно на уровне БД).
+     *
+     * @param int $id ID книги
+     * @return bool true — удалена; false — не найдена
      */
     public function delete(int $id): bool
     {

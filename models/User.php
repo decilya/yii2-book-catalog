@@ -8,7 +8,7 @@ use yii\db\ActiveRecord;
 use yii\web\IdentityInterface;
 
 /**
- * Модель пользователя для авторизации
+ * Модель пользователя для авторизации (identity).
  *
  * @property int $id
  * @property string $username
@@ -20,7 +20,9 @@ use yii\web\IdentityInterface;
 class User extends ActiveRecord implements IdentityInterface
 {
     /**
-     * {@inheritdoc}
+     * Имя таблицы пользователей.
+     *
+     * @return string имя таблицы с учётом префикса {{%}}
      */
     public static function tableName(): string
     {
@@ -28,7 +30,9 @@ class User extends ActiveRecord implements IdentityInterface
     }
 
     /**
-     * {@inheritdoc}
+     * Правила валидации пользователя.
+     *
+     * @return array[] набор правил Yii
      */
     public function rules(): array
     {
@@ -39,7 +43,10 @@ class User extends ActiveRecord implements IdentityInterface
     }
 
     /**
-     * {@inheritdoc}
+     * Находит identity по первичному ключу.
+     *
+     * @param int|string $id ID пользователя
+     * @return ?self найденный пользователь или null
      */
     public static function findIdentity($id): ?self
     {
@@ -47,15 +54,21 @@ class User extends ActiveRecord implements IdentityInterface
     }
 
     /**
-     * {@inheritdoc}
+     * Вход по access-токену в приложении не используется.
+     *
+     * @param string $token токен доступа
+     * @param ?string $type тип токена
+     * @return ?self всегда null (семантично: токен-авторизация не поддержана)
      */
     public static function findIdentityByAccessToken($token, $type = null): ?self
     {
-        return null; // не используется
+        return null;
     }
 
     /**
-     * {@inheritdoc}
+     * Возвращает ID пользователя для identity.
+     *
+     * @return int|string ID
      */
     public function getId(): int
     {
@@ -63,7 +76,9 @@ class User extends ActiveRecord implements IdentityInterface
     }
 
     /**
-     * {@inheritdoc}
+     * Возвращает ключ авторизации для cookie "remember me".
+     *
+     * @return string ключ авторизации
      */
     public function getAuthKey(): string
     {
@@ -71,18 +86,24 @@ class User extends ActiveRecord implements IdentityInterface
     }
 
     /**
-     * {@inheritdoc}
+     * Проверяет ключ авторизации.
+     *
+     * hash_equals сравнивает строки за постоянное время, не давая
+     * угадать ключ по таймингу ответа (в отличие от ===).
+     *
+     * @param string $authKey проверяемый ключ
+     * @return bool true — ключ совпал
      */
     public function validateAuthKey($authKey): bool
     {
-        return $this->auth_key === $authKey;
+        return hash_equals($this->auth_key, (string)$authKey);
     }
 
     /**
-     * Находит пользователя по имени
+     * Находит пользователя по имени.
      *
-     * @param string $username
-     * @return self|null
+     * @param string $username имя пользователя
+     * @return ?self найденный пользователь или null
      */
     public static function findByUsername(string $username): ?self
     {
@@ -90,10 +111,10 @@ class User extends ActiveRecord implements IdentityInterface
     }
 
     /**
-     * Проверяет пароль
+     * Проверяет пароль against сохранённого хеша.
      *
-     * @param string $password
-     * @return bool
+     * @param string $password пароль в открытом виде
+     * @return bool true — пароль верный
      */
     public function validatePassword(string $password): bool
     {
@@ -101,10 +122,9 @@ class User extends ActiveRecord implements IdentityInterface
     }
 
     /**
-     * Устанавливает хеш пароля
+     * Устанавливает хеш пароля.
      *
-     * @param string $password
-     * @return void
+     * @param string $password пароль в открытом виде
      */
     public function setPassword(string $password): void
     {
@@ -112,9 +132,7 @@ class User extends ActiveRecord implements IdentityInterface
     }
 
     /**
-     * Генерирует ключ авторизации
-     *
-     * @return void
+     * Генерирует случайный ключ авторизации.
      */
     public function generateAuthKey(): void
     {

@@ -7,7 +7,11 @@ use Yii;
 use yii\base\Model;
 
 /**
- * Модель формы входа
+ * Форма входа в систему.
+ *
+ * @property string $username имя пользователя
+ * @property string $password пароль
+ * @property bool $rememberMe запомнить сессию
  */
 class LoginForm extends Model
 {
@@ -15,10 +19,13 @@ class LoginForm extends Model
     public string $password = '';
     public bool $rememberMe = true;
 
+    /** @var ?User кешированный пользователь (null — ещё не искали или не найден) */
     private ?User $_user = null;
 
     /**
-     * {@inheritdoc}
+     * Правила валидации формы входа.
+     *
+     * @return array[] набор правил Yii
      */
     public function rules(): array
     {
@@ -30,11 +37,14 @@ class LoginForm extends Model
     }
 
     /**
-     * Валидация пароля
+     * Инлайн-валидатор пароля.
      *
-     * @param string $attribute
-     * @param array|null $params
-     * @return void
+     * Yii передаёт в инлайн-валидатор до четырёх аргументов; лишние для
+     * пользовательского метода безопасны. $params допускает null, потому
+     * что InlineValidator по умолчанию передаёт params=null.
+     *
+     * @param string $attribute имя валидируемого атрибута
+     * @param ?array $params параметры правила
      */
     public function validatePassword(string $attribute, ?array $params = null): void
     {
@@ -47,9 +57,9 @@ class LoginForm extends Model
     }
 
     /**
-     * Выполняет вход в систему
+     * Выполняет вход после успешной валидации.
      *
-     * @return bool
+     * @return bool true — вход выполнен
      */
     public function login(): bool
     {
@@ -60,9 +70,9 @@ class LoginForm extends Model
     }
 
     /**
-     * Возвращает пользователя по имени
+     * Возвращает пользователя по имени (с кешированием на время запроса).
      *
-     * @return User|null
+     * @return ?User найденный пользователь или null
      */
     public function getUser(): ?User
     {

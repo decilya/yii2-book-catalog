@@ -5,26 +5,40 @@ namespace app\controllers;
 
 use Yii;
 use app\models\Author;
-use app\services\AuthorService;
+use app\interfaces\AuthorRepositoryInterface;
 use yii\web\Controller;
 use yii\web\NotFoundHttpException;
+use yii\web\Response;
 use yii\filters\AccessControl;
+use yii\filters\VerbFilter;
 
 /**
- * Контроллер управления авторами (CRUD)
+ * Контроллер управления авторами (CRUD).
+ *
+ * Прокладочный AuthorService удалён: контроллер работает с репозиторием напрямую.
  */
 class AuthorController extends Controller
 {
-    private AuthorService $authorService;
+    private AuthorRepositoryInterface $authorRepo;
 
-    public function __construct($id, $module, AuthorService $authorService, $config = [])
+    /**
+     * Внедрение зависимости через конструктор.
+     *
+     * @param string $id ID контроллера
+     * @param \yii\base\Module $module модуль
+     * @param AuthorRepositoryInterface $authorRepo репозиторий авторов
+     * @param array $config конфигурация
+     */
+    public function __construct($id, $module, AuthorRepositoryInterface $authorRepo, $config = [])
     {
-        $this->authorService = $authorService;
+        $this->authorRepo = $authorRepo;
         parent::__construct($id, $module, $config);
     }
 
     /**
-     * {@inheritdoc}
+     * Поведения: доступ и ограничение HTTP-глаголов.
+     *
+     * @return array<string, mixed> конфигурация поведений
      */
     public function behaviors(): array
     {
@@ -32,42 +46,37 @@ class AuthorController extends Controller
             'access' => [
                 'class' => AccessControl::class,
                 'rules' => [
-                    [
-                        'actions' => ['index', 'view'],
-                        'allow' => true,
-                        'roles' => ['?', '@'],
-                    ],
-                    [
-                        'actions' => ['create', 'update', 'delete'],
-                        'allow' => true,
-                        'roles' => ['@'],
-                    ],
+                    ['actions' => ['index', 'view'], 'allow' => true, 'roles' => ['?', '@']],
+                    ['actions' => ['create', 'update', 'delete'], 'allow' => true, 'roles' => ['@']],
                 ],
+            ],
+            'verbs' => [
+                'class' => VerbFilter::class,
+                'actions' => ['delete' => ['post']],
             ],
         ];
     }
 
     /**
-     * Список авторов
+     * Список авторов.
      *
-     * @return string
+     * @return string отрендеренная страница
      */
     public function actionIndex(): string
     {
-        $authors = $this->authorService->findAll();
-        return $this->render('index', ['authors' => $authors]);
+        return $this->render('index', ['authors' => $this->authorRepo->findAll()]);
     }
 
     /**
-     * Просмотр одного автора
+     * Просмотр автора и его книг.
      *
-     * @param int $id
-     * @return string
-     * @throws NotFoundHttpException
+     * @param int $id ID автора
+     * @return string отрендеренная страница
+     * @throws NotFoundHttpException если автор не найден
      */
     public function actionView(int $id): string
     {
-        $author = $this->authorService->findById($id);
+        $author = $this->authorRepo->findById($id);
         if (!$author) {
             throw new NotFoundHttpException('Автор не найден.');
         }
@@ -75,14 +84,14 @@ class AuthorController extends Controller
     }
 
     /**
-     * Создание нового автора
+     * Создание автора.
      *
-     * @return string|\yii\web\Response
+     * @return string|Response страница формы или редирект после успеха
      */
     public function actionCreate()
     {
         $model = new Author();
-        if ($model->load(Yii::$app->request->post()) && $this->authorService->create($model)) {
+        if ($model->load(Yii::$app->request->post()) && $this->authorRepo->save($model)) {
             Yii::$app->session->setFlash('success', 'Автор добавлен.');
             return $this->redirect(['index']);
         }
@@ -90,19 +99,19 @@ class AuthorController extends Controller
     }
 
     /**
-     * Редактирование автора
+     * Редактирование автора.
      *
-     * @param int $id
-     * @return string|\yii\web\Response
-     * @throws NotFoundHttpException
+     * @param int $id ID автора
+     * @return string|Response страница формы или редирект после успеха
+     * @throws NotFoundHttpException если автор не найден
      */
     public function actionUpdate(int $id)
     {
-        $model = $this->authorService->findById($id);
+        $model = $this->authorRepo->findById($id);
         if (!$model) {
             throw new NotFoundHttpException('Автор не найден.');
         }
-        if ($model->load(Yii::$app->request->post()) && $this->authorService->update($model)) {
+        if ($model->load(Yii::$app->request->post()) && $this->authorRepo->save($model)) {
             Yii::$app->session->setFlash('success', 'Автор обновлён.');
             return $this->redirect(['view', 'id' => $model->id]);
         }
@@ -110,14 +119,14 @@ class AuthorController extends Controller
     }
 
     /**
-     * Удаление автора
+     * Удаление автора (только POST).
      *
-     * @param int $id
-     * @return \yii\web\Response
+     * @param int $id ID автора
+     * @return Response редирект на список
      */
-    public function actionDelete(int $id): \yii\web\Response
+    public function actionDelete(int $id): Response
     {
-        if ($this->authorService->delete($id)) {
+        if ($this->authorRepo->delete($id)) {
             Yii::$app->session->setFlash('success', 'Автор удалён.');
         }
         return $this->redirect(['index']);

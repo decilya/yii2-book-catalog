@@ -6,32 +6,39 @@ namespace app\interfaces;
 use app\models\Subscription;
 
 /**
- * Интерфейс репозитория подписок
+ * Контракт репозитория подписок.
  */
 interface SubscriptionRepositoryInterface
 {
     /**
-     * Возвращает список телефонов для подписчиков указанного автора
+     * Возвращает телефоны подписчиков автора.
      *
-     * @param int $authorId
-     * @return string[]
+     * @param int $authorId ID автора
+     * @return string[] список номеров
      */
     public function getPhonesByAuthorId(int $authorId): array;
 
     /**
-     * Проверяет, существует ли подписка на автора для телефона
+     * Проверяет наличие подписки автора для номера.
      *
-     * @param int $authorId
-     * @param string $phone
-     * @return bool
+     * @param int $authorId ID автора
+     * @param string $phone номер телефона
+     * @return bool true — подписка есть
      */
     public function exists(int $authorId, string $phone): bool;
 
     /**
-     * Сохраняет подписку
+     * Сохраняет подписку.
      *
-     * @param Subscription $subscription
-     * @return bool
+     * @param Subscription $subscription модель подписки
+     * @return bool true — сохранена
      */
     public function save(Subscription $subscription): bool;
+
+    /**
+     * Возвращает все подписки с авторами.
+     *
+     * @return Subscription[] список подписок
+     */
+    public function findAllWithAuthors(): array;
 }

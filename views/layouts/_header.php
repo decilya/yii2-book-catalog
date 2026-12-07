@@ -10,10 +10,6 @@ use yii\helpers\Html;
 
 $items = [
     [
-        'label' => 'Home',
-        'url' => ['/site/index'],
-    ],
-    [
         'label' => 'Книги',
         'url' => ['/book/index'],
     ],
@@ -28,14 +24,6 @@ $items = [
     [
         'label' => 'ТОП авторов',
         'url' => ['/site/top-authors'],
-    ],
-    [
-        'label' => 'About',
-        'url' => ['/site/about'],
-    ],
-    [
-        'label' => 'Contact',
-        'url' => ['/site/contact'],
     ],
     [
         'label' => 'Login',
