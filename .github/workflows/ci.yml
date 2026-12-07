@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    name: PHP syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          coverage: none
+      - name: Lint all PHP files
+        run: find . -path ./vendor -prune -o -name '*.php' -print0 | xargs -0 -n1 php -l
+
+  tests:
+    name: PHPUnit + MariaDB
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:10.6
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: book_catalog_test
+          MARIADB_USER: app_user
+          MARIADB_PASSWORD: app_pass
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -uroot -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    env:
+      DB_HOST: 127.0.0.1
+      DB_NAME: book_catalog_test
+      DB_USER: app_user
+      DB_PASS: app_pass
+      YII_ENV: test
+      YII_DEBUG: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: pdo_mysql, mbstring, gd, zip
+          coverage: none
+      - name: Install dependencies
+        run: composer update --no-interaction --prefer-dist --no-progress
+      - name: Run migrations
+        run: php yii migrate --interactive=0
+      - name: Run tests
+        run: vendor/bin/phpunit --colors=always
+
+  docker-build:
+    name: Docker build + smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build images
+        run: docker compose build
+      - name: Start stack
+        run: docker compose up -d
+      - name: Wait for DB
+        run: |
+          for i in $(seq 1 30); do
+            docker compose exec -T db mysqladmin ping -h localhost -uroot -proot --silent && break
+            sleep 2
+          done
+      - name: Install dependencies
+        run: docker compose exec -T app composer install --no-interaction --prefer-dist --no-progress
+      - name: Run migrations
+        run: docker compose exec -T app php yii migrate --interactive=0
+      - name: Smoke test /books
+        run: curl -fsS http://localhost:8080/books
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
